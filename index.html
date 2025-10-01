@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Visit-via-Link Tester</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;max-width:900px;margin:2rem auto;padding:1rem}
+    h1{margin:0 0 .25rem}
+    .warn{color:#a33;font-weight:700;margin-bottom:1rem}
+    label{display:block;margin:.6rem 0}
+    input[type="text"], input[type="number"], select{width:100%;padding:.45rem;font-size:1rem;box-sizing:border-box}
+    button{padding:.5rem .75rem;font-size:1rem;margin-right:.5rem}
+    #log{margin-top:1rem;padding:.75rem;background:#f6f6f6;border-radius:6px;height:220px;overflow:auto;white-space:pre-wrap}
+    .small{font-size:.9rem;color:#444}
+    footer{margin-top:1rem;font-size:.85rem;color:#666}
+  </style>
+</head>
+<body>
+  <h1>Visit-via-Link Tester</h1>
+  <div class="warn">Only use this on sites you own or explicitly have permission to test. Do not spam or attack third-party servers.</div>
+
+  <label>
+    Target link (the URL that should record a "visit"):
+    <input id="target" type="text" value="https://example.com/visit" />
+  </label>
+
+  <label>
+    Number of visits:
+    <input id="count" type="number" value="100" min="1" />
+  </label>
+
+  <label>
+    Delay between visits (ms):
+    <input id="delay" type="number" value="200" min="0" />
+  </label>
+
+  <label>
+    Link open target:
+    <select id="openTarget">
+      <option value="_blank">Open in new tab/window (popup-style)</option>
+      <option value="_self">Open in same tab (navigates away) — NOT recommended</option>
+    </select>
+  </label>
+
+  <div style="margin-top:.6rem">
+    <button id="startPopups">Start: Open links in new tabs/windows</button>
+    <button id="startIFrame">Start: Visit via hidden iframe (recommended)</button>
+    <button id="stopBtn">Stop</button>
+  </div>
+
+  <div id="log"></div>
+
+  <footer class="small">
+    Note: Browsers may block many new tabs as popups. If opening many tabs is blocked or undesirable, use the hidden-iframe option which still sends GET requests to the target URL.
+  </footer>
+
+<script>
+(function(){
+  const tEl = document.getElementById('target');
+  const countEl = document.getElementById('count');
+  const delayEl = document.getElementById('delay');
+  const openTargetEl = document.getElementById('openTarget');
+  const startPopupsBtn = document.getElementById('startPopups');
+  const startIFrameBtn = document.getElementById('startIFrame');
+  const stopBtn = document.getElementById('stopBtn');
+  const logEl = document.getElementById('log');
+
+  let stopped = false;
+  let iframeRef = null;
+
+  function log(...parts){
+    logEl.textContent += parts.join(' ') + '\\n';
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function makeCacheBusted(url, id){
+    // ensure uniqueness per request
+    const sep = url.includes('?') ? '&' : '?';
+    return url + sep + '_cb=' + Date.now() + '_' + id + '_' + Math.floor(Math.random()*100000);
+  }
+
+  // Option A: open new tabs/windows using window.open (closest to direct link clicks)
+  // Must be triggered by a real user gesture (click) to avoid popup blockers.
+  function startPopups(target, total, delay, openTarget) {
+    stopped = false;
+    log(`Popup mode: attempting to open ${total} windows -> ${target}  (delay ${delay}ms).`);
+    // We attempt to open windows inside the user-initiated handler synchronously as much as possible.
+    // Some browsers still block many popups even then; results vary by browser.
+    (async () => {
+      for (let i=1; i<=total; i++){
+        if (stopped) { log('Stopped by user.'); break; }
+        try {
+          const url = makeCacheBusted(target, i);
+          // use window.open which is the typical "link opening" API
+          const w = window.open(url, openTarget);
+          if (w) log(`[${i}] opened`);
+          else log(`[${i}] window.open returned null (likely blocked)`);
+        } catch(e){
+          log(`[${i}] open error: ${e.message}`);
+        }
+        if (i < total){
+          await new Promise(r => setTimeout(r, delay));
+        }
+      }
+      if (!stopped) log('Popup mode finished.');
+    })();
+  }
+
+  // Option B (recommended): hidden iframe that we change repeatedly.
+  // This sends GET requests just like clicking a link that loads the URL into a frame.
+  function startIFramePing(target, total, delay) {
+    stopped = false;
+    log(`IFrame mode: sending ${total} visits -> ${target}  (delay ${delay}ms).`);
+    // ensure single hidden iframe exists
+    if (!iframeRef) {
+      iframeRef = document.createElement('iframe');
+      iframeRef.style.width = '0';
+      iframeRef.style.height = '0';
+      iframeRef.style.border = '0';
+      iframeRef.style.position = 'absolute';
+      iframeRef.style.left = '-9999px';
+      document.body.appendChild(iframeRef);
+    }
+
+    (async () => {
+      for (let i=1; i<=total; i++){
+        if (stopped) { log('Stopped by user.'); break; }
+        try {
+          const url = makeCacheBusted(target, i);
+          iframeRef.src = url;
+          log(`[${i}] iframe src set`);
+        } catch(e){
+          log(`[${i}] iframe error: ${e.message}`);
+        }
+        if (i < total) await new Promise(r => setTimeout(r, delay));
+      }
+      if (!stopped) log('IFrame mode finished.');
+    })();
+  }
+
+  // Stop handler
+  stopBtn.addEventListener('click', () => {
+    stopped = true;
+    log('Stop requested — will halt after the current iteration.');
+  });
+
+  // Bind start buttons. Note: we deliberately run start functions from the click handler (a real user gesture)
+  startPopupsBtn.addEventListener('click', (ev) => {
+    // Because many browsers only allow popups opened within the same call stack as a user click,
+    // we perform the initial loop inside this click handler. Some browsers still block many windows.
+    const target = tEl.value.trim();
+    const total = Math.max(1, parseInt(countEl.value) || 1);
+    const delay = Math.max(0, parseInt(delayEl.value) || 0);
+    const openTarget = openTargetEl.value || '_blank';
+    if (!target) { alert('Please set a target URL'); return; }
+    // very large counts warning
+    if (total > 500 && !confirm('You are about to open many windows. This may crash your browser. Continue?')) return;
+
+    // Try to open synchronously as part of this user gesture to reduce popup blocking.
+    stopped = false;
+    log(`Popup mode: user started. Attempting ${total} opens...`);
+    // We'll still use an async loop, but since it was initiated by user's click, many browsers allow multiple opens.
+    (async () => {
+      for (let i=1; i<=total; i++){
+        if (stopped) { log('Stopped by user.'); break; }
+        try {
+          const url = makeCacheBusted(target, i);
+          // attempt to open window/tab
+          const w = window.open(url, openTarget);
+          if (w) log(`[${i}] opened`);
+          else log(`[${i}] blocked or returned null`);
+        } catch(e){
+          log(`[${i}] open error: ${e.message}`);
+        }
+        if (i < total) await new Promise(r => setTimeout(r, delay));
+      }
+      if (!stopped) log('Popup run complete.');
+    })();
+  });
+
+  startIFrameBtn.addEventListener('click', (ev) => {
+    const target = tEl.value.trim();
+    const total = Math.max(1, parseInt(countEl.value) || 1);
+    const delay = Math.max(0, parseInt(delayEl.value) || 0);
+    if (!target) { alert('Please set a target URL'); return; }
+    if (total > 5000 && !confirm('Large number of iframe visits may be slow. Continue?')) return;
+    startIFramePing(target, total, delay);
+  });
+
+  // Clean up iframe on page unload to avoid leaving it around
+  window.addEventListener('beforeunload', () => {
+    if (iframeRef) {
+      try { iframeRef.src = 'about:blank'; } catch(_) {}
+    }
+  });
+
+})();
+</script>
+</body>
+</html>
